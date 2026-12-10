@@ -15,7 +15,8 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         var connection = new RingConnectionController(new ColmiRingBleService());
-        _viewModel = new MainViewModel(connection, new OscOutputService(), action => Dispatcher.BeginInvoke(action));
+        _viewModel = new MainViewModel(connection, new OscOutputService(), action => Dispatcher.BeginInvoke(action),
+            configureHelioKey: device => HelioKeyDialog.Prompt(this, device));
         DataContext = _viewModel;
 
         _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };

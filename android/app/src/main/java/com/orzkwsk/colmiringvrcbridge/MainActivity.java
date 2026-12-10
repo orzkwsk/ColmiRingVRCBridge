@@ -523,8 +523,11 @@ public final class MainActivity extends Activity {
         }
         int index = devicePicker.getSelectedItemPosition() - 1;
         if (index >= 0 && index < shownCandidates.size()) {
-            launch(new Intent(this, BridgeService.class).setAction(BridgeService.CONNECT)
-                    .putExtra("address", shownCandidates.get(index).address()));
+            BridgeService.Candidate device = shownCandidates.get(index);
+            Runnable connect = () -> launch(new Intent(this, BridgeService.class).setAction(BridgeService.CONNECT)
+                    .putExtra("address", device.address()));
+            if (HelioProtocol.isRing(device.name())) HelioKeys.prompt(this, device.address(), connect);
+            else connect.run();
         }
     }
 

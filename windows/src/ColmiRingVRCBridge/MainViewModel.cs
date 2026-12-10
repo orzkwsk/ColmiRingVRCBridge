@@ -16,6 +16,7 @@ internal sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private readonly OscSettingsStore _oscSettingsStore;
     private readonly OscSettings _loadedOscSettings;
     private readonly Action<Action> _post;
+    private readonly Func<RingDeviceCandidate, bool>? _configureHelioKey;
     private readonly List<AsyncCommand> _commands = [];
     private readonly HeartRateHistoryBuffer _heartRateHistory = new(TimeSpan.FromMinutes(5));
     private readonly Dictionary<ulong, BatteryHistoryBuffer> _batteryHistories = [];
@@ -38,8 +39,9 @@ internal sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private string _lastOutput = "最終送信 ―";
 
     public MainViewModel(RingConnectionController connection, OscOutputService osc, Action<Action> post,
-        OscSettingsStore? oscSettingsStore = null)
+        OscSettingsStore? oscSettingsStore = null, Func<RingDeviceCandidate, bool>? configureHelioKey = null)
     {
+        _configureHelioKey = configureHelioKey;
         _connection = connection;
         _osc = osc;
         _post = post;
@@ -253,6 +255,7 @@ internal sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             await _connection.DisconnectAsync();
         else if (SelectedDevice is { } device)
         {
+            if (HelioProtocol.IsRing(device.Name) && _configureHelioKey?.Invoke(device) == false) return;
             ResetHeartRate();
             await _connection.ConnectAsync(device);
         }

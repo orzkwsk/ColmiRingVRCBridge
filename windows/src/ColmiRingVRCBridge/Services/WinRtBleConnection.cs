@@ -5,13 +5,14 @@ using Windows.Storage.Streams;
 
 namespace ColmiRingVRCBridge.Services;
 
-internal sealed class WinRtBleConnection : IBleConnection
+internal sealed class WinRtBleConnection(bool helioRing = false) : IBleConnection
 {
     private static readonly Guid DeviceInfoUuid = Guid.Parse("0000180A-0000-1000-8000-00805F9B34FB");
     private BluetoothLEDevice? _device;
     private GattDeviceService? _uartService;
     private GattColmiTransport? _transport;
     private R06Session? _session;
+    private HelioGattSession? _helio;
     private volatile bool _disposed;
 
     public event Action<IBleConnection, int>? HeartRateUpdated;
@@ -19,7 +20,7 @@ internal sealed class WinRtBleConnection : IBleConnection
     public event Action<IBleConnection, bool>? ConnectionChanged;
     public event Action<IBleConnection, string>? ProtocolWarning;
     public bool IsConnected => !_disposed && _device?.ConnectionStatus == BluetoothConnectionStatus.Connected;
-    public BleTelemetryDiagnostics GetDiagnostics() => _session?.GetDiagnostics() ?? BleTelemetryDiagnostics.Empty;
+    public BleTelemetryDiagnostics GetDiagnostics() => _helio?.Diagnostics ?? _session?.GetDiagnostics() ?? BleTelemetryDiagnostics.Empty;
 
     public async Task OpenAsync(ulong address, CancellationToken token)
     {
@@ -34,6 +35,13 @@ internal sealed class WinRtBleConnection : IBleConnection
     public async Task DiscoverServiceAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (helioRing)
+        {
+            _helio = new HelioGattSession(_device!, SessionHeartRate, SessionBattery, SessionWarning,
+                () => ConnectionChanged?.Invoke(this, false));
+            await _helio.DiscoverServices(token).ConfigureAwait(false);
+            return;
+        }
         var result = await BoundedBleOperation.AwaitAsync(
             _device!.GetGattServicesForUuidAsync(ColmiRingBleService.UartServiceUuid, BluetoothCacheMode.Uncached)
                 .AsTask(token), token, DisposeServices).ConfigureAwait(false);
@@ -51,6 +59,11 @@ internal sealed class WinRtBleConnection : IBleConnection
     public async Task DiscoverCharacteristicsAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (_helio is not null)
+        {
+            await _helio.DiscoverCharacteristics(token).ConfigureAwait(false);
+            return;
+        }
         var rx = await BoundedBleOperation.AwaitAsync(
             _uartService!.GetCharacteristicsForUuidAsync(ColmiRingBleService.UartRxUuid, BluetoothCacheMode.Uncached)
                 .AsTask(token), token).ConfigureAwait(false);
@@ -103,6 +116,7 @@ internal sealed class WinRtBleConnection : IBleConnection
     public Task EnableNotificationsAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (_helio is not null) return _helio.Subscribe(token);
         var session = _session = new R06Session(_transport!);
         session.HeartRateUpdated += SessionHeartRate;
         session.BatteryUpdated += SessionBattery;
@@ -110,7 +124,7 @@ internal sealed class WinRtBleConnection : IBleConnection
         return session.EnableNotificationsAsync(token);
     }
 
-    public Task StartSessionAsync(CancellationToken token) => _session!.StartAsync(token);
+    public Task StartSessionAsync(CancellationToken token) => _helio?.Start(token) ?? _session!.StartAsync(token);
 
     private void SessionHeartRate(int bpm) => HeartRateUpdated?.Invoke(this, bpm);
     private void SessionBattery(BatteryState battery) => BatteryUpdated?.Invoke(this, battery);
@@ -121,6 +135,7 @@ internal sealed class WinRtBleConnection : IBleConnection
         {
             _transport?.MarkLinkLost();
             _session?.MarkLinkLost();
+            _helio?.MarkLinkLost();
             ConnectionChanged?.Invoke(this, false);
         }
     }
@@ -137,7 +152,8 @@ internal sealed class WinRtBleConnection : IBleConnection
         if (_device is not null) _device.ConnectionStatusChanged -= DeviceConnectionChanged;
         try
         {
-            if (_session is not null)
+            if (_helio is not null) await _helio.DisposeAsync().ConfigureAwait(false);
+            else if (_session is not null)
             {
                 _session.HeartRateUpdated -= SessionHeartRate;
                 _session.BatteryUpdated -= SessionBattery;
@@ -154,6 +170,7 @@ internal sealed class WinRtBleConnection : IBleConnection
                 try { _device?.Dispose(); }
                 finally
                 {
+                    _helio = null;
                     _session = null;
                     _transport = null;
                     _uartService = null;

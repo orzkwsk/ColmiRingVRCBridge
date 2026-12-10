@@ -425,6 +425,17 @@ public final class BridgeService extends Service implements RingConnection.Liste
                 idleIfDone();
                 return;
             }
+            byte[] helioKey = null;
+            if (HelioProtocol.isRing(candidate.name())) {
+                try { helioKey = HelioKeys.load(this, candidate.address()); }
+                catch (IllegalStateException ex) {
+                    paused = true;
+                    ringStatus = ex.getMessage();
+                    publish();
+                    idleIfDone();
+                    return;
+                }
+            }
             BluetoothDevice device = adapter.getRemoteDevice(candidate.address());
             selected = candidate;
             link = automatic ? Link.RECONNECTING : Link.CONNECTING;
@@ -438,7 +449,7 @@ public final class BridgeService extends Service implements RingConnection.Liste
                 clearHeartHistory();
                 batteryHistory = batteryHistories.computeIfAbsent(historyAddress, key -> new TelemetryHistory(true));
             }
-            connection = new RingConnection(this, worker, this);
+            connection = new RingConnection(this, worker, this, helioKey);
             publish();
             connection.connect(device);
         } catch (SecurityException | IllegalArgumentException ex) {
@@ -487,8 +498,7 @@ public final class BridgeService extends Service implements RingConnection.Liste
     }
 
     @Override
-    public void onData(byte[] data) {
-        RingProtocol.Sample sample = RingProtocol.decode(data);
+    public void onSample(RingProtocol.Sample sample) {
         long now = SystemClock.elapsedRealtime();
         if (sample == null) {
             invalidCount++;

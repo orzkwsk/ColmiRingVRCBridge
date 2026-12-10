@@ -118,6 +118,7 @@ internal sealed class RingConnectionController(ColmiRingBleService ble) : IAsync
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (OperationCanceledException) { }
+            catch (HelioKeyException ex) { if (!_closing) SetStatus(ex.Message); }
             catch (Exception ex)
             {
                 if (!_closing && !IsManualBusy) SetStatus($"Auto reconnect: {ex.Message} Retrying in 1 s.");
@@ -128,7 +129,12 @@ internal sealed class RingConnectionController(ColmiRingBleService ble) : IAsync
     private async Task ConnectCoreAsync(RingDeviceCandidate candidate, bool reconnecting, CancellationToken token)
     {
         SetStatus(reconnecting ? "Reconnecting to the remembered ring…" : "Connecting to the selected ring…");
-        await Ble.ConnectAsync(candidate, token);
+        try { await Ble.ConnectAsync(candidate, token); }
+        catch (HelioKeyException)
+        {
+            _paused = true;
+            throw;
+        }
         token.ThrowIfCancellationRequested();
         if (Ble.Snapshot.Device?.BluetoothAddress != candidate.BluetoothAddress)
             throw new InvalidOperationException("The ring disconnected before connection completed.");

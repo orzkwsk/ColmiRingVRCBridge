@@ -14,7 +14,7 @@ internal sealed class ColmiRingBleService : IAsyncDisposable
     private static readonly TimeSpan ScanResolveBudget = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan DeviceInfoTimeout = TimeSpan.FromSeconds(3);
     private readonly TimeSpan _connectAttemptTimeout;
-    private readonly Func<IBleConnection> _createConnection;
+    private readonly Func<RingDeviceCandidate, IBleConnection> _createConnection;
     private readonly SemaphoreSlim _commands = new(1, 1);
     private readonly object _stateGate = new();
     private readonly CancellationTokenSource _shutdownCts = new();
@@ -26,8 +26,12 @@ internal sealed class ColmiRingBleService : IAsyncDisposable
     private bool _disposed;
     private TaskCompletionSource? _disposeCompletion;
 
-    public ColmiRingBleService() : this(() => new WinRtBleConnection(), TimeSpan.FromSeconds(15)) { }
+    public ColmiRingBleService() : this(device => new WinRtBleConnection(HelioProtocol.IsRing(device.Name)),
+        TimeSpan.FromSeconds(15)) { }
     internal ColmiRingBleService(Func<IBleConnection> createConnection, TimeSpan connectAttemptTimeout)
+        : this(_ => createConnection(), connectAttemptTimeout) { }
+
+    private ColmiRingBleService(Func<RingDeviceCandidate, IBleConnection> createConnection, TimeSpan connectAttemptTimeout)
     {
         _createConnection = createConnection;
         _connectAttemptTimeout = connectAttemptTimeout;
@@ -186,7 +190,7 @@ internal sealed class ColmiRingBleService : IAsyncDisposable
             attemptCts.CancelAfter(_connectAttemptTimeout);
             var token = attemptCts.Token;
             token.ThrowIfCancellationRequested();
-            var connection = _createConnection();
+            var connection = _createConnection(candidate);
             var lifetime = attempt = new ConnectionLifetime(connection, new RingConnectionSnapshot(++_nextConnectionId, candidate));
             lock (_stateGate)
             {

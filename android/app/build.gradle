@@ -2,9 +2,16 @@ plugins {
     id 'com.android.application' version '8.13.2'
 }
 
+dependencies {
+    implementation 'org.bouncycastle:bcprov-jdk15to18:1.87'
+    testImplementation 'junit:junit:4.13.2'
+}
+
 android {
     namespace 'com.orzkwsk.colmiringvrcbridge'
     compileSdk 36
+
+    sourceSets.test.resources.srcDir '../../tests/fixtures'
 
     defaultConfig {
         applicationId 'com.orzkwsk.colmiringvrcbridge'

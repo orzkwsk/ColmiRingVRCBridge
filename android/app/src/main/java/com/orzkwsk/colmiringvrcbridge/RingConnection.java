@@ -24,7 +24,7 @@ final class RingConnection {
     interface Listener {
         void onStage(String text);
         void onReady();
-        void onData(byte[] data);
+        void onSample(RingProtocol.Sample sample);
         void onDeviceInfo(UUID uuid, String value);
         void onPoll(boolean battery, int status);
         void onClosed(String reason, boolean manual);
@@ -45,6 +45,8 @@ final class RingConnection {
     private final Runnable poll = this::poll;
     private final Runnable continueMeasurement = this::continueMeasurement;
 
+    private final byte[] helioKey;
+    private HelioGattSession helio;
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic rx;
     private OperationRequest pending;
@@ -61,7 +63,8 @@ final class RingConnection {
     private record OperationRequest(Operation kind, UUID uuid, BooleanSupplier initiate,
                                     BiConsumer<Integer, byte[]> complete) {}
 
-    RingConnection(Context context, Handler worker, Listener listener) {
+    RingConnection(Context context, Handler worker, Listener listener, byte[] helioKey) {
+        this.helioKey = helioKey;
         this.context = context;
         this.worker = worker;
         this.listener = listener;
@@ -88,7 +91,7 @@ final class RingConnection {
                 }
                 if (status != BluetoothGatt.GATT_SUCCESS || state == BluetoothProfile.STATE_DISCONNECTED) {
                     fail("BLE 接続が切れました (GATT " + status + ")");
-                } else if (state == BluetoothProfile.STATE_CONNECTED && pending == null && !ready && !stopping) {
+                } else if (state == BluetoothProfile.STATE_CONNECTED && pending == null && helio == null && !ready && !stopping) {
                     listener.onStage("GATT サービスを検索中…");
                     begin(new OperationRequest(Operation.DISCOVER, null, () -> gatt.discoverServices(),
                             (result, value) -> onServices(result)));
@@ -144,14 +147,15 @@ final class RingConnection {
         }
 
         private void postData(BluetoothGatt source, BluetoothGattCharacteristic characteristic, byte[] value) {
-            if (value == null || !RingProtocol.TX.equals(characteristic.getUuid())) {
+            UUID uuid = characteristic.getUuid();
+            if (value == null || (helioKey == null && !RingProtocol.TX.equals(uuid))) {
                 return;
             }
             byte[] copy = value.clone();
             worker.post(() -> {
-                if (source == gatt && measurementStarted && !stopping && !closed) {
-                    listener.onData(copy);
-                }
+                if (source != gatt || stopping || closed) return;
+                if (helio != null) helio.receive(uuid, copy);
+                else if (measurementStarted) listener.onSample(RingProtocol.decode(copy));
             });
         }
     };
@@ -160,6 +164,12 @@ final class RingConnection {
     private void onServices(int status) {
         if (status != BluetoothGatt.GATT_SUCCESS) {
             fail("GATT サービスの検索に失敗しました (" + status + ")");
+            return;
+        }
+
+        if (helioKey != null) {
+            helio = new HelioGattSession(gatt, worker, listener, helioKey, this::helioReady, this::helioFailed);
+            helio.start();
             return;
         }
 
@@ -216,6 +226,18 @@ final class RingConnection {
                 }
             });
         }));
+    }
+
+    private void helioReady() {
+        if (stopping || closed) return;
+        ready = true;
+        worker.removeCallbacks(connectTimeout);
+        listener.onReady();
+    }
+
+    private void helioFailed(String reason, boolean keyRejected) {
+        if (keyRejected) manualStop = true;
+        fail(reason);
     }
 
     private void continueMeasurement() {
@@ -303,6 +325,10 @@ final class RingConnection {
     }
 
     private void finish(BluetoothGatt source, Operation kind, UUID uuid, int status, byte[] value) {
+        if (source == gatt && helio != null && (kind == Operation.WRITE || kind == Operation.SUBSCRIBE)) {
+            helio.completed(kind == Operation.SUBSCRIBE, uuid, status);
+            return;
+        }
         if (source != gatt || pending == null || pending.kind() != kind
                 || !java.util.Objects.equals(uuid, pending.uuid())) {
             return;
@@ -334,6 +360,10 @@ final class RingConnection {
         worker.removeCallbacks(connectTimeout);
         worker.removeCallbacks(operationTimeout);
         worker.postDelayed(closeTimeout, 1_000);
+        if (helio != null) {
+            helio.stop(this::completeShutdown);
+            return;
+        }
         if (pending == null || !measurementStarted) {
             sendStop();
         }
@@ -371,6 +401,7 @@ final class RingConnection {
         worker.removeCallbacks(connectTimeout);
         worker.removeCallbacks(poll);
         worker.removeCallbacks(continueMeasurement);
+        if (helio != null) helio.close();
         details.clear();
         pending = null;
         if (gatt != null) {
